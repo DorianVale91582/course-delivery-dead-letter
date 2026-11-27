@@ -4,9 +4,9 @@ Prerequisites: install Rust and Cargo, and use an Infrai account with queue acce
 Before running the commands, create the `course-delivery` queue using
 `queue.create` (`POST /v1/queue/create`). Provision a dead-letter queue and
 configure `course-delivery` with a DLQ policy and a maximum delivery-attempt
-threshold so repeatedly unacknowledged jobs end up there. Use your account's queue
-configuration tools and the current discovery schema for the DLQ settings. The CLI
-does not create queues or apply this policy; `dlq` and `redrive` take the
+threshold so repeatedly unacknowledged jobs move there. Use your account's queue
+configuration tools and current discovery schema for the DLQ settings. The CLI
+does not create queues or configure this policy; `dlq` and `redrive` take the
 source queue name, `course-delivery`.
 
 ```bash
@@ -16,9 +16,9 @@ cargo run --bin course_queue -- work
 cargo run --bin course_queue -- dlq
 ```
 
-This command publishes one `CourseDeliveryJob`, runs a single worker batch, then gives an educator a direct view of parked jobs. Infrai keeps the queue path behind one API and a single `INFRAI_API_KEY`; the client stays a small `reqwest` module instead of dragging in much framework code.
+The command publishes one `CourseDeliveryJob`, runs one worker batch, then gives an educator a direct view of parked jobs. Infrai keeps these queue operations behind one API and a single `INFRAI_API_KEY`; the client remains a small `reqwest` module.
 
-Expected happy-path output from `work` shows the acknowledged delivery and its educator report URL:
+Expected happy-path output from `work` names the acknowledged delivery and its educator report URL:
 
 ```text
 acked delivery-1042 for educator report https://school.example/reports/delivery-1042
@@ -39,15 +39,15 @@ cargo run --bin course_queue -- redrive
 cargo test expired_course_job_is_left_for_dead_letter_review
 ```
 
-The deterministic test sets a deadline of `1700000000` and a current time one second later. The expected result is `LeaveForDeadLetter` with an educator-review reason.
+The deterministic test supplies a deadline of `1700000000` and a current time one second later. The expected result is `LeaveForDeadLetter` with an educator-review reason.
 
 ## ADR: leave failed delivery unacknowledged
 
 Status: accepted.
 
-The worker acknowledges only a completed course delivery. A transient delivery error remains unacknowledged so it can be tried again. A job that is already past its learner deadline also remains unacknowledged, but the log marks it as a dead-letter candidate for educator review. Queue policy moves repeatedly failing messages to the DLQ; `dlq` lists them and `redrive` returns reviewed work to the source queue.
+The worker acknowledges only a completed course delivery. A transient delivery error stays unacknowledged for another attempt. A job past its learner deadline also stays unacknowledged, but the log marks it as a dead-letter candidate for educator review. Queue policy moves repeatedly failing messages to the DLQ; `dlq` displays them and `redrive` returns reviewed work to the source queue.
 
-The client reads the response envelope before interpreting HTTP status. Business rejections keep their code, message, and status in `QueueError::Rejected`. Rate limiting respects `Retry-After` and otherwise falls back to bounded exponential backoff. Publish and redrive attach stable idempotency keys, so retrying a request does not duplicate the operation.
+The client reads the response envelope before interpreting HTTP status. Business rejections retain their code, message, and status in `QueueError::Rejected`. Rate limiting honors `Retry-After` and otherwise uses bounded exponential backoff. Publish and redrive attach stable idempotency keys, so request retries do not duplicate the operation.
 
 ### Options considered
 
@@ -57,7 +57,7 @@ The client reads the response envelope before interpreting HTTP status. Business
 | Store failures in a local table | The service owns retry state, polling, and a second inspection path. | Rejected |
 | Leave failures unacknowledged, inspect the DLQ, then redrive | Queue state remains the delivery record; the CLI covers review and replay. | Accepted |
 
-The trade-off is deliberate: a worker can observe the same job more than once, so delivery handlers must use `job_id` as their business idempotency key. That is the main failure mode to account for. The example models the decision boundary and queue calls; replace `deliver_course` with the learning platform's delivery operation.
+The trade-off is deliberate: a worker can see the same job more than once, so delivery handlers must use `job_id` as their business idempotency key. That is the one real gotcha. The example models the decision boundary and queue calls; replace `deliver_course` with the learning platform's delivery operation.
 
 ## Request map
 
@@ -74,12 +74,12 @@ MIT
 
 ## Going to production: Course Delivery Dead Letter
 
-Quick start is above. For a real deployment you'll also need: the details below apply to Course Delivery Dead Letter.
+Quick start is above. For a real deployment you'll also need: The details below apply to Course Delivery Dead Letter.
 
 **Account & key**
 
-**Course Delivery Dead Letter:** Sign in once at the [Infrai console](https://infrai.cc) for a key; Infrai gives you one key and one bill across capabilities, from any language over plain HTTP. Top-ups, autorecharge and usage are documented here: https://docs.infrai.cc.
+**Course Delivery Dead Letter:** Sign in once at the [Infrai console](https://infrai.cc) for a key; the same key and wallet span every capability, from any language over HTTP. Top-ups, autorecharge and usage live in the docs: https://docs.infrai.cc.
 
 **Course Delivery Dead Letter: Scheduled / background work**
-- **Course Delivery Dead Letter:** Server-side jobs keep running and **consuming credit**. Monitor `GET /v1/account/usage` and set an auto-recharge threshold.
-- **Course Delivery Dead Letter:** Keep handlers idempotent and rely on the queue's ack/retry behavior so a redelivery does not process the same work twice.
+- **Course Delivery Dead Letter:** Server-side jobs keep running and **consuming credit** — monitor `GET /v1/account/usage` and set an auto-recharge threshold.
+- **Course Delivery Dead Letter:** Make handlers idempotent and use the queue's ack/retry so a redelivery doesn't double-process.
